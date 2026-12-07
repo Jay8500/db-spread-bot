@@ -1,6 +1,7 @@
 import { Component, computed, inject } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { LucideAngularModule } from 'lucide-angular';
+import { HelpButton } from '../shared/help-button';
 import { environment } from '../../environments/environment';
 import { SupabaseService } from '../core/supabase.service';
 import { BrandMark } from '../shared/brand-mark';
@@ -9,7 +10,7 @@ import { NavItem, Sidebar, SidebarState } from '../shared/sidebar';
 
 @Component({
   selector: 'app-shell',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, LucideAngularModule, Sidebar, BrandMark, UserAvatar],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, LucideAngularModule, Sidebar, BrandMark, UserAvatar, HelpButton],
   template: `
     @let mini = sidebar.compact();
     <app-sidebar [items]="nav()">
@@ -66,6 +67,8 @@ import { NavItem, Sidebar, SidebarState } from '../shared/sidebar';
       <main class="mx-auto max-w-6xl px-4 pt-5 sm:px-6 sm:pt-7">
         <router-outlet />
       </main>
+
+      <app-help-button />
 
       <!-- Mobile: bottom navigation -->
       <nav class="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-slate-100 bg-white/95 backdrop-blur md:hidden">

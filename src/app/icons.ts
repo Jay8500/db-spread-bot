@@ -31,10 +31,12 @@ import {
   Trash2,
   TriangleAlert,
   X,
+  LifeBuoy,
 } from 'lucide-angular';
 
 /** Icons registered app-wide; use as <lucide-icon name="kebab-name" />. */
 export const APP_ICONS = {
+  LifeBuoy,
   AlertTriangle,
   Bot,
   Camera,
