@@ -60,7 +60,7 @@ export function exchangeCode(code: string, codeVerifier: string, redirectUri: st
   return tokenRequest({ grant_type: 'authorization_code', code, code_verifier: codeVerifier, redirect_uri: redirectUri });
 }
 
-async function readTokens(admin: SupabaseClient, connectionId: string): Promise<OAuthTokens | null> {
+async function readTokens(admin: SupabaseClient<any, any, any>, connectionId: string): Promise<OAuthTokens | null> {
   const { data } = await admin.rpc('get_connection_tokens', { p_connection_id: connectionId });
   if (!data) return null;
   try {
@@ -70,13 +70,13 @@ async function readTokens(admin: SupabaseClient, connectionId: string): Promise<
   }
 }
 
-export async function saveTokens(admin: SupabaseClient, connectionId: string, tokens: OAuthTokens): Promise<void> {
+export async function saveTokens(admin: SupabaseClient<any, any, any>, connectionId: string, tokens: OAuthTokens): Promise<void> {
   const { error } = await admin.rpc('set_connection_tokens', { p_connection_id: connectionId, p_tokens: JSON.stringify(tokens) });
   if (error) throw error;
 }
 
 /** A valid OAuth access token for a connection, refreshing it if it expires within 2 minutes. */
-export async function connectionAccessToken(admin: SupabaseClient, connectionId: string): Promise<string> {
+export async function connectionAccessToken(admin: SupabaseClient<any, any, any>, connectionId: string): Promise<string> {
   const tokens = await readTokens(admin, connectionId);
   if (!tokens) throw new ReconnectNeeded();
   if (tokens.expires_at - Date.now() > 120_000) return tokens.access_token;
@@ -96,7 +96,7 @@ export async function connectionAccessToken(admin: SupabaseClient, connectionId:
 
 /** Management API token for a connected project row, or null if none is stored. */
 export async function projectAccessToken(
-  admin: SupabaseClient,
+  admin: SupabaseClient<any, any, any>,
   project: { id: string; connection_id: string | null },
 ): Promise<string | null> {
   if (project.connection_id) return connectionAccessToken(admin, project.connection_id);

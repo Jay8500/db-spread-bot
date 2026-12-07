@@ -65,6 +65,16 @@ interface ListItem {
             }
           </select>
         </div>
+        @if ((info()?.schemas?.length ?? 0) > 1) {
+          <div class="sm:w-44">
+            <label class="label" for="t-schema">Schema</label>
+            <select id="t-schema" class="input" [ngModel]="info()?.schema ?? 'public'" (ngModelChange)="selectSchema($event)" [disabled]="loading()">
+              @for (sc of info()?.schemas ?? []; track sc) {
+                <option [value]="sc">{{ sc }}</option>
+              }
+            </select>
+          </div>
+        }
         <div class="flex-1">
           <label class="label" for="t-search">Search</label>
           <div class="relative">
@@ -448,6 +458,22 @@ export class Tables implements OnInit {
     this.load(false);
   }
 
+  /** One Supabase project can hold several apps, one schema each: switch which one is read. */
+  async selectSchema(schema: string) {
+    const id = this.projectId();
+    if (!id || schema === (this.info()?.schema ?? 'public')) return;
+    try {
+      await this.supabase.setProjectSchema(id, schema);
+      this.projects.update((ps) => ps.map((p) => (p.id === id ? { ...p, db_schema: schema } : p)));
+      this.sel.set(null);
+      this.rows.set(null);
+      this.explanations.set({});
+      await this.load(false);
+    } catch (e) {
+      this.toast.fail(e, 'Could not switch schema.');
+    }
+  }
+
   async load(refresh: boolean) {
     const id = this.projectId();
     if (!id) return;
@@ -550,7 +576,8 @@ export class Tables implements OnInit {
       t.columns.find((c) => /timestamp|date/.test(c.type))?.name ??
       (cols.includes('id') ? 'id' : null);
     const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
-    const sql = `select * from public.${ident(t.name)}${orderCol ? ` order by ${ident(orderCol)} desc nulls last` : ''} limit ${BROWSE_LIMIT}`;
+    const schema = this.info()?.schema ?? 'public';
+    const sql = `select * from ${ident(schema)}.${ident(t.name)}${orderCol ? ` order by ${ident(orderCol)} desc nulls last` : ''} limit ${BROWSE_LIMIT}`;
     try {
       const r = await this.supabase.runQuery(this.projectId(), sql, 'select', `Browse ${t.name}`, false);
       if (this.sel()?.key === t.name) this.rows.set(r);

@@ -30,14 +30,31 @@ const AUTH_USER_COLUMNS = [
   'email_confirmed_at', 'raw_user_meta_data', 'raw_app_meta_data', 'banned_until', 'deleted_at',
 ];
 
-/** information_schema snapshot (public schema + auth.users subset), grounded for the model. */
-export async function fetchSchema(pat: string, projectRef: string): Promise<{ table: string; columns: string }[]> {
+/** Schema names are interpolated into SQL, so only plain lowercase identifiers are accepted. */
+export function safeSchema(s: unknown): string {
+  const v = String(s ?? '').trim();
+  return /^[a-z_][a-z0-9_]{0,62}$/.test(v) ? v : 'public';
+}
+
+/** The project's own schemas that hold tables (system and Supabase-internal ones skipped). */
+export const SCHEMAS_SQL = `
+  select n.nspname as name
+  from pg_namespace n
+  where n.nspname not like 'pg\_%' and n.nspname not in
+        ('information_schema','auth','storage','realtime','extensions','graphql','graphql_public','pgbouncer',
+         'vault','cron','net','supabase_functions','supabase_migrations','pgsodium','pgsodium_masks','_realtime','_analytics','pgmq')
+    and exists (select 1 from pg_class c where c.relnamespace = n.oid and c.relkind in ('r','p','v','m'))
+  order by (n.nspname = 'public') desc, n.nspname`;
+
+/** information_schema snapshot (chosen schema + auth.users subset), grounded for the model. */
+export async function fetchSchema(pat: string, projectRef: string, schema = 'public'): Promise<{ table: string; columns: string }[]> {
+  const s = safeSchema(schema);
   const authCols = AUTH_USER_COLUMNS.map((c) => `'${c}'`).join(', ');
   const sql = `
     select case when table_schema = 'public' then table_name else table_schema || '.' || table_name end as table_name,
            string_agg(column_name || ' ' || data_type || case when is_nullable = 'NO' then ' not null' else '' end, ', ' order by ordinal_position) as columns
     from information_schema.columns
-    where table_schema = 'public'
+    where table_schema = '${s}'
        or (table_schema = 'auth' and table_name = 'users' and column_name in (${authCols}))
     group by table_schema, table_name
     order by table_schema desc, table_name;

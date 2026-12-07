@@ -17,6 +17,8 @@ export interface ConnectedProject {
   allow_writes: boolean;
   /** Set when added via "Connect with Supabase"; null for token-added projects. */
   connection_id: string | null;
+  /** Schema the bot reads in this project (default public). */
+  db_schema?: string;
   created_at: string;
 }
 
@@ -132,6 +134,9 @@ export interface ProjectInfo {
   edge_functions: EdgeFunctionInfo[] | null;
   edge_functions_note: string | null;
   suggestions: string[];
+  /** Schema the lists describe, and the project's schemas that hold tables. */
+  schema?: string;
+  schemas?: string[];
   /** Keys ("function:name") that already have a saved explanation. */
   explained: string[];
   updated_at: string;
@@ -163,9 +168,11 @@ export interface ActivityRow {
 @Injectable({ providedIn: 'root' })
 export class SupabaseService {
   readonly configured = IS_CONFIGURED;
-  readonly client: SupabaseClient = createClient(
+  readonly client: SupabaseClient<any, any, any> = createClient(
     IS_CONFIGURED ? environment.supabaseUrl : 'https://placeholder.supabase.co',
     IS_CONFIGURED ? environment.supabaseAnonKey : 'placeholder',
+    // DB Spread Bot lives in the "dbbot" schema of the shared Spread Apps project.
+    { db: { schema: 'dbbot' } },
   );
 
   readonly session = signal<Session | null>(null);
@@ -197,7 +204,8 @@ export class SupabaseService {
     const { data, error } = await this.client.auth.signUp({
       email,
       password,
-      options: { emailRedirectTo: `${location.origin}/query` },
+      // app: 'dbbot' keeps other apps' sign-up triggers (AI-Lab) from firing.
+      options: { emailRedirectTo: `${location.origin}/query`, data: { app: 'dbbot' } },
     });
     if (error) throw error;
     return !data.session;
@@ -229,7 +237,7 @@ export class SupabaseService {
     const ext = file.type.split('/')[1].replace('jpeg', 'jpg');
     // Unique name per upload, so browsers never show a cached old picture.
     const path = `${uid}/avatar-${Date.now()}.${ext}`;
-    const bucket = this.client.storage.from('avatars');
+    const bucket = this.client.storage.from('dbbot-avatars');
     const { error } = await bucket.upload(path, file, { contentType: file.type, cacheControl: '31536000' });
     if (error) throw error;
     const { data } = bucket.getPublicUrl(path);
@@ -244,7 +252,7 @@ export class SupabaseService {
   }
 
   private async removeOldAvatars(uid: string, keepPath: string | null) {
-    const bucket = this.client.storage.from('avatars');
+    const bucket = this.client.storage.from('dbbot-avatars');
     const { data } = await bucket.list(uid);
     const old = (data ?? []).map((f) => `${uid}/${f.name}`).filter((p) => p !== keepPath);
     if (old.length) await bucket.remove(old); // best effort — a leftover file is harmless
@@ -289,6 +297,12 @@ export class SupabaseService {
 
   async setAllowWrites(projectId: string, allow: boolean) {
     const { error } = await this.client.from('connected_projects').update({ allow_writes: allow }).eq('id', projectId);
+    if (error) throw error;
+  }
+
+  /** Which schema of the project the bot reads (tables, info, English-to-query). */
+  async setProjectSchema(projectId: string, schema: string) {
+    const { error } = await this.client.from('connected_projects').update({ db_schema: schema }).eq('id', projectId);
     if (error) throw error;
   }
 

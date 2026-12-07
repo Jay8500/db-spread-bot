@@ -51,20 +51,20 @@ async function approvedOrganization(accessToken: string): Promise<{ id: string; 
   }
 }
 
-async function ownConnection(admin: SupabaseClient, connectionId: string, userId: string): Promise<boolean> {
+async function ownConnection(admin: SupabaseClient<any, any, any>, connectionId: string, userId: string): Promise<boolean> {
   const { data } = await admin.from('supabase_connections').select('id').eq('id', connectionId).eq('owner_id', userId).maybeSingle();
   return !!data;
 }
 
 /** connected: 'login' (already via Supabase login), 'token' (added with a personal token — can be switched), or false. */
-async function withConnectedFlag(admin: SupabaseClient, userId: string, projects: SupabaseProject[]) {
+async function withConnectedFlag(admin: SupabaseClient<any, any, any>, userId: string, projects: SupabaseProject[]) {
   const { data } = await admin.from('connected_projects').select('project_ref, connection_id').eq('owner_id', userId);
   const have = new Map((data ?? []).map((r: { project_ref: string; connection_id: string | null }) => [r.project_ref, r.connection_id]));
   return projects.map((p) => ({ ...p, connected: have.has(p.ref) ? (have.get(p.ref) ? 'login' : 'token') : false }));
 }
 
 /** Drops this user's other connections that no project uses (abandoned or superseded sign-ins); Vault tokens go with them. */
-async function pruneUnusedConnections(admin: SupabaseClient, userId: string, keepId: string) {
+async function pruneUnusedConnections(admin: SupabaseClient<any, any, any>, userId: string, keepId: string) {
   const { data: conns } = await admin.from('supabase_connections').select('id').eq('owner_id', userId).neq('id', keepId);
   if (!conns?.length) return;
   const { data: used } = await admin.from('connected_projects').select('connection_id').eq('owner_id', userId).not('connection_id', 'is', null);
@@ -76,7 +76,9 @@ async function pruneUnusedConnections(admin: SupabaseClient, userId: string, kee
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
-    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+      db: { schema: Deno.env.get('DBBOT_DB_SCHEMA') ?? 'public' },
+    });
     const jwt = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
     const { data: u } = await admin.auth.getUser(jwt);
     if (!u?.user) return json({ error: 'Not signed in' }, 401);

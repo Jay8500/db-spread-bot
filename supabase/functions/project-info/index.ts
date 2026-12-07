@@ -8,7 +8,7 @@
 //   kind: 'table' | 'function' | 'trigger' | 'policy' | 'edge_function'
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { cors, json } from '../_shared/http.ts';
-import { managementQuery } from '../_shared/management.ts';
+import { managementQuery, safeSchema, SCHEMAS_SQL } from '../_shared/management.ts';
 import { projectAccessToken } from '../_shared/tokens.ts';
 import { geminiJson } from '../_shared/gemini.ts';
 
@@ -71,10 +71,13 @@ interface Info {
   /** Why edge functions couldn't be listed (e.g. missing permission), if so. */
   edge_functions_note: string | null;
   suggestions: string[];
+  /** Schema these lists describe, and the project's other schemas to pick from. */
+  schema?: string;
+  schemas?: string[];
   explanations?: Record<string, Explanation>;
 }
 
-const TABLES_SQL = `
+const TABLES_SQL = (s: string) => `
   select c.relname as name,
          case when c.relkind in ('v', 'm') then 'view' else 'table' end as kind,
          c.relrowsecurity as rls,
@@ -84,11 +87,11 @@ const TABLES_SQL = `
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
   left join pg_stat_user_tables s on s.relid = c.oid
-  where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm')
+  where n.nspname = '${s}' and c.relkind in ('r', 'p', 'v', 'm')
   order by c.relname`;
 
 // Skips functions that belong to extensions (pgcrypto etc.) — only the project's own.
-const FUNCTIONS_SQL = `
+const FUNCTIONS_SQL = (s: string) => `
   select p.proname as name,
          pg_get_function_identity_arguments(p.oid) as args,
          pg_get_function_result(p.oid) as returns,
@@ -98,25 +101,25 @@ const FUNCTIONS_SQL = `
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
   join pg_language l on l.oid = p.prolang
-  where n.nspname = 'public' and p.prokind in ('f', 'p')
+  where n.nspname = '${s}' and p.prokind in ('f', 'p')
     and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')
   order by p.proname
   limit 200`;
 
-const TRIGGERS_SQL = `
+const TRIGGERS_SQL = (s: string) => `
   select t.tgname as name, c.relname as table_name, p.proname as function_name,
          t.tgenabled <> 'D' as enabled, pg_get_triggerdef(t.oid) as definition
   from pg_trigger t
   join pg_class c on c.oid = t.tgrelid
   join pg_namespace n on n.oid = c.relnamespace
   join pg_proc p on p.oid = t.tgfoid
-  where n.nspname = 'public' and not t.tgisinternal
+  where n.nspname = '${s}' and not t.tgisinternal
   order by c.relname, t.tgname`;
 
-const POLICIES_SQL = `
+const POLICIES_SQL = (s: string) => `
   select tablename as table_name, policyname as name, cmd as command, array_to_string(roles, ', ') as roles,
          permissive, qual as using_expr, with_check
-  from pg_policies where schemaname = 'public'
+  from pg_policies where schemaname = '${s}'
   order by tablename, policyname`;
 
 /** Words a person would use for a table name: walk_ins → "walk ins". */
@@ -185,14 +188,17 @@ async function listEdgeFunctions(pat: string, ref: string): Promise<{ list: Edge
   }
 }
 
-async function buildInfo(pat: string, ref: string, prev: Info | null): Promise<Info> {
-  const [rawTables, rawFns, rawTrig, rawPol, edge] = await Promise.all([
-    managementQuery(pat, ref, TABLES_SQL),
-    managementQuery(pat, ref, FUNCTIONS_SQL).catch(() => []),
-    managementQuery(pat, ref, TRIGGERS_SQL).catch(() => []),
-    managementQuery(pat, ref, POLICIES_SQL).catch(() => []),
+async function buildInfo(pat: string, ref: string, prev: Info | null, schema = 'public'): Promise<Info> {
+  const s = safeSchema(schema);
+  const [rawTables, rawFns, rawTrig, rawPol, edge, rawSchemas] = await Promise.all([
+    managementQuery(pat, ref, TABLES_SQL(s)),
+    managementQuery(pat, ref, FUNCTIONS_SQL(s)).catch(() => []),
+    managementQuery(pat, ref, TRIGGERS_SQL(s)).catch(() => []),
+    managementQuery(pat, ref, POLICIES_SQL(s)).catch(() => []),
     listEdgeFunctions(pat, ref),
+    managementQuery(pat, ref, SCHEMAS_SQL).catch(() => []),
   ]);
+  const schemas = rawSchemas.map((r) => String(r['name']));
   const tables: TableInfo[] = rawTables.map((r) => ({
     name: String(r['name']),
     kind: r['kind'] === 'view' ? 'view' : 'table',
@@ -243,6 +249,8 @@ async function buildInfo(pat: string, ref: string, prev: Info | null): Promise<I
     edge_functions: edge.list,
     edge_functions_note: edge.note,
     suggestions,
+    schema: s,
+    schemas: schemas.length ? schemas : [s],
     explanations: prev?.explanations ?? {},
   };
 }
@@ -300,7 +308,7 @@ async function hashOf(s: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function explain(admin: SupabaseClient, projectId: string, info: Info, kind: string, name: string) {
+async function explain(admin: SupabaseClient<any, any, any>, projectId: string, info: Info, kind: string, name: string) {
   const ctx = contextFor(info, kind, name);
   if (!ctx) return json({ error: 'Not found — refresh and try again.' }, 404);
   const key = `${kind}:${name}`;
@@ -343,7 +351,9 @@ Write simple English, no jargon (say "checks that…", "runs automatically when�
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
-    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+      db: { schema: Deno.env.get('DBBOT_DB_SCHEMA') ?? 'public' },
+    });
     const jwt = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
     const { data: u } = await admin.auth.getUser(jwt);
     if (!u?.user) return json({ error: 'Not signed in' }, 401);
@@ -352,15 +362,16 @@ Deno.serve(async (req) => {
     const projectId = String(body.project_id ?? '');
     const { data: project } = await admin
       .from('connected_projects')
-      .select('id, project_ref, owner_id, connection_id, info, info_at')
+      .select('id, project_ref, owner_id, connection_id, info, info_at, db_schema')
       .eq('id', projectId)
       .eq('owner_id', u.user.id)
       .single();
     if (!project) return json({ error: 'Project not found.' }, 404);
 
     const prev = (project.info ?? null) as Info | null;
-    // Older caches (before functions/triggers/etc. were added) count as stale.
-    const complete = !!prev && Array.isArray(prev.functions);
+    const dbSchema = safeSchema(project.db_schema);
+    // Older caches, or ones built for a different schema, count as stale.
+    const complete = !!prev && Array.isArray(prev.functions) && (prev.schema ?? 'public') === dbSchema && Array.isArray(prev.schemas);
     const fresh = complete && project.info_at && Date.now() - new Date(project.info_at).getTime() < CACHE_MS;
 
     let info: Info;
@@ -371,7 +382,7 @@ Deno.serve(async (req) => {
     } else {
       const pat = await projectAccessToken(admin, project);
       if (!pat) return json({ error: 'No access saved for this project — reconnect it on the Projects page.' }, 400);
-      info = await buildInfo(pat, project.project_ref, complete ? prev : null);
+      info = await buildInfo(pat, project.project_ref, complete ? prev : null, dbSchema);
       updatedAt = new Date().toISOString();
       await admin.from('connected_projects').update({ info, info_at: updatedAt }).eq('id', project.id);
     }
